@@ -1,5 +1,34 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+// Formatter manual: sisipkan titik ribuan saat mengetik.
+// Bekerja di digit mentah -> format ulang. Tidak butuh package.
+class _ThousandsFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    // Ambil digit saja (buang titik lama & karakter non-angka).
+    final digits = newValue.text.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.isEmpty) {
+      return const TextEditingValue(text: '');
+    }
+
+    // Sisipkan titik tiap 3 digit dari belakang.
+    final buffer = StringBuffer();
+    for (int i = 0; i < digits.length; i++) {
+      if (i != 0 && (digits.length - i) % 3 == 0) buffer.write('.');
+      buffer.write(digits[i]);
+    }
+    final formatted = buffer.toString();
+
+    // Taruh kursor di akhir (cukup untuk input angka yang diketik urut).
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
+    );
+  }
+}
 
 class CreateLoanPage extends StatefulWidget {
   const CreateLoanPage({super.key});
@@ -10,24 +39,19 @@ class CreateLoanPage extends StatefulWidget {
 
 class _CreateLoanPageState extends State<CreateLoanPage> {
   final _amountController = TextEditingController();
-  final _interestController = TextEditingController();
   final _termController = TextEditingController();
   final _itemController = TextEditingController();
   bool _isLoading = false;
 
   Future<void> _submit() async {
-    // Validasi input SEBELUM dikirim ke server
-    final amount = double.tryParse(_amountController.text);
-    final interest = double.tryParse(_interestController.text);
+    // Buang titik ribuan SEBELUM parse (titik = desimal di Dart).
+    final rawAmount = _amountController.text.replaceAll('.', '');
+    final amount = double.tryParse(rawAmount);
     final term = int.tryParse(_termController.text);
-    final item = _itemController.text.trim(); // ini yang kemarin hilang
+    final item = _itemController.text.trim();
 
     if (amount == null || amount <= 0) {
       _showMessage('Jumlah pinjaman tidak valid');
-      return;
-    }
-    if (interest == null || interest < 0) {
-      _showMessage('Bunga tidak valid');
       return;
     }
     if (term == null || term <= 0) {
@@ -43,9 +67,10 @@ class _CreateLoanPageState extends State<CreateLoanPage> {
       await Supabase.instance.client.from('loans').insert({
         'borrower_id': userId,
         'amount': amount,
-        'interest_rate': interest,
         'term_months': term,
         'item_description': item.isEmpty ? null : item,
+        // interest_rate TIDAK dikirim -> masuk NULL.
+        //   Pendana yang menentukan bunga saat funding.
         // status tidak dikirim -> otomatis 'pending' (default di database)
       });
 
@@ -79,8 +104,10 @@ class _CreateLoanPageState extends State<CreateLoanPage> {
                 TextField(
                   controller: _amountController,
                   keyboardType: TextInputType.number,
+                  inputFormatters: [_ThousandsFormatter()],
                   decoration: const InputDecoration(
                     labelText: 'Jumlah pinjaman (Rp)',
+                    hintText: 'contoh: 5.000.000',
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -89,14 +116,6 @@ class _CreateLoanPageState extends State<CreateLoanPage> {
                   decoration: const InputDecoration(
                     labelText: 'Keterangan barang/tujuan (opsional)',
                     hintText: 'contoh: iPhone 15',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _interestController,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(
-                    labelText: 'Bunga (% per tahun)',
                   ),
                 ),
                 const SizedBox(height: 12),

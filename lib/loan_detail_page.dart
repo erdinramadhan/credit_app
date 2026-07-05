@@ -34,6 +34,26 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
     });
   }
 
+  // Warna tempo untuk SATU cicilan. Logika sama dgn dashboard peminjam.
+  // merah = belum lunas & due_date hari-H atau telat (<= hari ini)
+  // oranye = belum lunas & due_date dalam 1-3 hari ke depan
+  // null = lunas, atau masih jauh (tidak mendesak)
+  Color? _dueColor(Map<String, dynamic> inst) {
+    if (inst['paid_at'] != null) return null; // lunas
+    final raw = inst['due_date'];
+    if (raw == null) return null;
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final due = DateTime.parse(raw.toString());
+    final dueDate = DateTime(due.year, due.month, due.day);
+    final selisihHari = dueDate.difference(today).inDays;
+
+    if (selisihHari <= 0) return Colors.red; // hari-H atau telat
+    if (selisihHari <= 3) return Colors.orange; // dalam 3 hari
+    return null;
+  }
+
   Future<void> _uploadProof(Map<String, dynamic> installment) async {
     final supabase = Supabase.instance.client;
 
@@ -145,8 +165,7 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                   Text(amountLabel,
                       style: Theme.of(context).textTheme.titleLarge),
                   const SizedBox(height: 4),
-                  Text('Bunga ${loan['interest_rate']}% • '
-                      '${loan['term_months']} bulan'),
+                  Text('${loan['term_months']} bulan'),
                 ],
               ),
             ),
@@ -183,6 +202,7 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                     final isPaid = inst['paid_at'] != null;
                     final isWaiting =
                         !isPaid && inst['submitted_at'] != null;
+                    final dueColor = _dueColor(inst);
 
                     return ListTile(
                       leading: Icon(
@@ -198,7 +218,15 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                                 : null,
                       ),
                       title: Text(formatRupiah(inst['amount_due'])),
-                      subtitle: Text('Jatuh tempo: ${inst['due_date']}'),
+                      subtitle: Text(
+                        'Jatuh tempo: ${inst['due_date']}',
+                        style: TextStyle(
+                          color: dueColor,
+                          fontWeight: dueColor == null
+                              ? FontWeight.normal
+                              : FontWeight.bold,
+                        ),
+                      ),
                       trailing: isPaid
                           ? const Text('LUNAS')
                           : isWaiting
@@ -207,7 +235,8 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                                   onPressed: () => _uploadProof(inst),
                                   child: const Text('Bayar'),
                                 ),
-                    );                  },
+                    );
+                  },
                 );
               },
             ),

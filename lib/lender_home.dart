@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'lender_portfolio_page.dart';
 import 'lender_confirmations_page.dart';
+import 'fund_loan_page.dart';
 import 'app_format.dart';
 import 'change_password_page.dart';
 
@@ -50,107 +51,6 @@ class _LenderHomeState extends State<LenderHome> {
       _loansFuture = _fetchPendingLoans();
     });
     _countWaiting();
-  }
-
-  Future<void> _confirmFund(Map<String, dynamic> loan) async {
-    final borrowerName = loan['profiles']?['full_name'] ?? 'Tanpa nama';
-
-    final setuju = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Danai pinjaman ini?'),
-        content: Text(
-          '$borrowerName\n'
-          'Jumlah: ${formatRupiah(loan['amount'])}\n'
-          'Bunga: ${loan['interest_rate']}% • ${loan['term_months']} bulan',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Danai'),
-          ),
-        ],
-      ),
-    );
-
-    if (setuju == true) {
-      await _fundLoan(loan);
-    }
-  }
-
-  Future<void> _fundLoan(Map<String, dynamic> loan) async {
-    final supabase = Supabase.instance.client;
-    final lenderId = supabase.auth.currentUser!.id;
-
-    try {
-      // 1. Klaim pinjaman — HANYA jika masih pending & belum ada pendana
-      final updated = await supabase
-          .from('loans')
-          .update({
-            'lender_id': lenderId,
-            'status': 'funded',
-          })
-          .eq('id', loan['id'])
-          .eq('status', 'pending')
-          .isFilter('lender_id', null)
-          .select();
-
-      if (updated.isEmpty) {
-        _showMessage('Pinjaman ini sudah didanai pendana lain.');
-        _refresh();
-        return;
-      }
-
-      // 2. Catat uang bergerak
-      await supabase.from('transactions').insert({
-        'loan_id': loan['id'],
-        'type': 'funding',
-        'amount': loan['amount'],
-      });
-
-      // 3. Generate jadwal cicilan
-      await _createInstallments(loan);
-
-      _showMessage('Pendanaan berhasil');
-      _refresh();
-    } catch (e) {
-      _showMessage('Gagal: $e');
-    }
-  }
-
-  // Sekarang method sendiri, bukan nyelip di dalam _fundLoan
-  Future<void> _createInstallments(Map<String, dynamic> loan) async {
-    final amount = double.parse(loan['amount'].toString());
-    final rate = double.parse(loan['interest_rate'].toString());
-    final term = loan['term_months'] as int;
-
-    final totalInterest = amount * (rate / 100) * (term / 12);
-    final totalPayable = amount + totalInterest;
-    final monthly = double.parse((totalPayable / term).toStringAsFixed(2));
-
-    final now = DateTime.now();
-
-    final rows = List.generate(term, (i) {
-      final dueDate = DateTime(now.year, now.month + i + 1, now.day);
-      return {
-        'loan_id': loan['id'],
-        'due_date': dueDate.toIso8601String().substring(0, 10),
-        'amount_due': monthly,
-      };
-    });
-
-    await Supabase.instance.client.from('installments').insert(rows);
-  }
-
-  void _showMessage(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text)),
-    );
   }
 
   @override
@@ -242,11 +142,19 @@ class _LenderHomeState extends State<LenderHome> {
                 child: ListTile(
                   title: Text(amountLabel),
                   subtitle: Text(
-                    '$borrowerName • bunga ${loan['interest_rate']}% • '
-                    '${loan['term_months']} bulan',
+                    '$borrowerName • ${loan['term_months']} bulan • '
+                    'bunga ditentukan saat danai',
                   ),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () => _confirmFund(loan),
+                  onTap: () async {
+                    final funded = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => FundLoanPage(loan: loan),
+                      ),
+                    );
+                    if (funded == true) _refresh();
+                  },
                 ),
               );
             },

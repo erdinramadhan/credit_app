@@ -27,7 +27,7 @@ class _BorrowerHomeState extends State<BorrowerHome> {
 
     return Supabase.instance.client
         .from('loans')
-        .select()
+        .select('*, installments(due_date, paid_at, submitted_at)')
         .eq('borrower_id', myId) // HANYA pinjaman milik GUA
         .order('created_at', ascending: false);
   }
@@ -36,6 +36,43 @@ class _BorrowerHomeState extends State<BorrowerHome> {
     setState(() {
       _myLoansFuture = _fetchMyLoans();
     });
+  }
+
+  // Warna indikator jatuh tempo untuk satu loan.
+  // merah = ada cicilan belum lunas yang hari-H atau telat (due_date <= hari ini)
+  // kuning = ada cicilan belum lunas yang jatuh tempo dalam 1-3 hari ke depan
+  // null = tidak ada yang mendesak (atau loan belum punya cicilan)
+  // Prioritas: merah menang atas kuning.
+  Color? _dueColor(Map<String, dynamic> loan) {
+    final cicilan =
+        (loan['installments'] as List?)?.cast<Map<String, dynamic>>() ?? [];
+
+    // Bandingkan pada level tanggal saja (buang komponen jam).
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+
+    bool adaMerah = false;
+    bool adaKuning = false;
+
+    for (final c in cicilan) {
+      if (c['paid_at'] != null) continue; // sudah lunas, abaikan
+      final raw = c['due_date'];
+      if (raw == null) continue;
+
+      final due = DateTime.parse(raw.toString());
+      final dueDate = DateTime(due.year, due.month, due.day);
+      final selisihHari = dueDate.difference(today).inDays;
+
+      if (selisihHari <= 0) {
+        adaMerah = true; // hari-H atau sudah telat
+      } else if (selisihHari <= 3) {
+        adaKuning = true; // akan jatuh tempo dalam 3 hari
+      }
+    }
+
+    if (adaMerah) return Colors.red;
+    if (adaKuning) return Colors.orange;
+    return null;
   }
 
   @override
@@ -112,13 +149,17 @@ class _BorrowerHomeState extends State<BorrowerHome> {
                   ? formatRupiah(loan['amount'])
                   : '${formatRupiah(loan['amount'])} ($item)';
 
+              final dueColor = _dueColor(loan);
+
               return Card(
                 margin:
                     const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 child: ListTile(
+                  leading: dueColor == null
+                      ? null
+                      : Icon(Icons.circle, color: dueColor, size: 14),
                   title: Text(amountLabel),
                   subtitle: Text(
-                    'Bunga ${loan['interest_rate']}% • '
                     '${loan['term_months']} bulan',
                   ),
                   trailing: Chip(label: Text(loan['status'])),
