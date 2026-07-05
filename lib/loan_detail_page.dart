@@ -25,7 +25,7 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
         .from('installments')
         .select()
         .eq('loan_id', widget.loan['id'])
-        .order('due_date', ascending: true); // urut jatuh tempo
+        .order('due_date', ascending: true);
   }
 
   void _refresh() {
@@ -34,12 +34,10 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
     });
   }
 
-  // Warna tempo untuk SATU cicilan. Logika sama dgn dashboard peminjam.
-  // merah = belum lunas & due_date hari-H atau telat (<= hari ini)
-  // oranye = belum lunas & due_date dalam 1-3 hari ke depan
-  // null = lunas, atau masih jauh (tidak mendesak)
+  // waived & lunas -> null (tidak relevan telat).
   Color? _dueColor(Map<String, dynamic> inst) {
-    if (inst['paid_at'] != null) return null; // lunas
+    if (inst['paid_at'] != null) return null;
+    if (inst['waived_at'] != null) return null; // sudah dibebaskan
     final raw = inst['due_date'];
     if (raw == null) return null;
 
@@ -47,17 +45,16 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
     final today = DateTime(now.year, now.month, now.day);
     final due = DateTime.parse(raw.toString());
     final dueDate = DateTime(due.year, due.month, due.day);
-    final selisihHari = dueDate.difference(today).inDays;
+    final selisih = dueDate.difference(today).inDays;
 
-    if (selisihHari <= 0) return Colors.red; // hari-H atau telat
-    if (selisihHari <= 3) return Colors.orange; // dalam 3 hari
+    if (selisih <= 0) return Colors.red;
+    if (selisih <= 3) return Colors.orange;
     return null;
   }
 
   Future<void> _uploadProof(Map<String, dynamic> installment) async {
     final supabase = Supabase.instance.client;
 
-    // 1. Pilih file — belum ada yang dikirim di tahap ini
     final result = await FilePicker.pickFiles(
       type: FileType.image,
       withData: true,
@@ -66,7 +63,6 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
 
     final file = result.files.first;
 
-    // 2. PREVIEW dulu: tampilkan gambar + detail, minta konfirmasi eksplisit
     if (!mounted) return;
     final kirim = await showDialog<bool>(
       context: context,
@@ -79,7 +75,6 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
             Text('Cicilan jatuh tempo ${installment['due_date']}\n'
                 '${formatRupiah(installment['amount_due'])}'),
             const SizedBox(height: 12),
-            // Render gambar langsung dari bytes di memori
             ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 300),
               child: Image.memory(file.bytes!),
@@ -98,10 +93,9 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
         ],
       ),
     );
-    if (kirim != true) return; // batal = nol jejak, bisa pilih ulang
+    if (kirim != true) return;
 
     try {
-      // 3. BARU upload — hanya setelah konfirmasi
       final ext = file.name.split('.').last;
       final path =
           '${installment['id']}_${DateTime.now().millisecondsSinceEpoch}.$ext';
@@ -110,7 +104,6 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
           .from('payment-proofs')
           .uploadBinary(path, file.bytes!);
 
-      // 4. Catat di cicilan — guard tetap sama
       final updated = await supabase
           .from('installments')
           .update({
@@ -154,7 +147,6 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
       appBar: AppBar(title: const Text('Detail Pinjaman')),
       body: Column(
         children: [
-          // Ringkasan pinjaman
           Card(
             margin: const EdgeInsets.all(16),
             child: Padding(
@@ -170,7 +162,6 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
               ),
             ),
           ),
-          // Daftar cicilan
           Expanded(
             child: FutureBuilder<List<Map<String, dynamic>>>(
               future: _installmentsFuture,
@@ -199,24 +190,46 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                   itemCount: items.length,
                   itemBuilder: (context, index) {
                     final inst = items[index];
+                    final isWaived = inst['waived_at'] != null;
                     final isPaid = inst['paid_at'] != null;
                     final isWaiting =
-                        !isPaid && inst['submitted_at'] != null;
+                        !isPaid && !isWaived && inst['submitted_at'] != null;
                     final dueColor = _dueColor(inst);
 
+                    // Ikon: waived > paid > waiting > belum
+                    final Icon leadingIcon = isWaived
+                        ? const Icon(Icons.cancel, color: Colors.grey)
+                        : Icon(
+                            isPaid
+                                ? Icons.check_circle
+                                : isWaiting
+                                    ? Icons.hourglass_top
+                                    : Icons.schedule,
+                            color: isPaid
+                                ? Colors.green
+                                : isWaiting
+                                    ? Colors.orange
+                                    : null,
+                          );
+
+                    // Trailing: waived > paid > waiting > tombol Bayar
+                    Widget trailing;
+                    if (isWaived) {
+                      trailing = const Text('DIBEBASKAN',
+                          style: TextStyle(color: Colors.green));
+                    } else if (isPaid) {
+                      trailing = const Text('LUNAS');
+                    } else if (isWaiting) {
+                      trailing = const Text('MENUNGGU');
+                    } else {
+                      trailing = FilledButton(
+                        onPressed: () => _uploadProof(inst),
+                        child: const Text('Bayar'),
+                      );
+                    }
+
                     return ListTile(
-                      leading: Icon(
-                        isPaid
-                            ? Icons.check_circle
-                            : isWaiting
-                                ? Icons.hourglass_top
-                                : Icons.schedule,
-                        color: isPaid
-                            ? Colors.green
-                            : isWaiting
-                                ? Colors.orange
-                                : null,
-                      ),
+                      leading: leadingIcon,
                       title: Text(formatRupiah(inst['amount_due'])),
                       subtitle: Text(
                         'Jatuh tempo: ${inst['due_date']}',
@@ -227,14 +240,7 @@ class _LoanDetailPageState extends State<LoanDetailPage> {
                               : FontWeight.bold,
                         ),
                       ),
-                      trailing: isPaid
-                          ? const Text('LUNAS')
-                          : isWaiting
-                              ? const Text('MENUNGGU')
-                              : FilledButton(
-                                  onPressed: () => _uploadProof(inst),
-                                  child: const Text('Bayar'),
-                                ),
+                      trailing: trailing,
                     );
                   },
                 );

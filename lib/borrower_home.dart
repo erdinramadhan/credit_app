@@ -27,7 +27,7 @@ class _BorrowerHomeState extends State<BorrowerHome> {
 
     return Supabase.instance.client
         .from('loans')
-        .select('*, installments(due_date, paid_at, submitted_at)')
+        .select('*, installments(due_date, paid_at, submitted_at, waived_at)')
         .eq('borrower_id', myId) // HANYA pinjaman milik GUA
         .order('created_at', ascending: false);
   }
@@ -39,15 +39,14 @@ class _BorrowerHomeState extends State<BorrowerHome> {
   }
 
   // Warna indikator jatuh tempo untuk satu loan.
-  // merah = ada cicilan belum lunas yang hari-H atau telat (due_date <= hari ini)
-  // kuning = ada cicilan belum lunas yang jatuh tempo dalam 1-3 hari ke depan
-  // null = tidak ada yang mendesak (atau loan belum punya cicilan)
-  // Prioritas: merah menang atas kuning.
+  // merah = ada cicilan belum beres yang hari-H atau telat
+  // kuning = ada cicilan belum beres yang jatuh tempo dalam 1-3 hari
+  // null = tidak mendesak, atau loan belum punya cicilan
+  // "belum beres" = belum lunas DAN belum dibebaskan.
   Color? _dueColor(Map<String, dynamic> loan) {
     final cicilan =
         (loan['installments'] as List?)?.cast<Map<String, dynamic>>() ?? [];
 
-    // Bandingkan pada level tanggal saja (buang komponen jam).
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
 
@@ -55,7 +54,8 @@ class _BorrowerHomeState extends State<BorrowerHome> {
     bool adaKuning = false;
 
     for (final c in cicilan) {
-      if (c['paid_at'] != null) continue; // sudah lunas, abaikan
+      if (c['paid_at'] != null) continue; // sudah lunas
+      if (c['waived_at'] != null) continue; // sudah dibebaskan
       final raw = c['due_date'];
       if (raw == null) continue;
 
@@ -64,9 +64,9 @@ class _BorrowerHomeState extends State<BorrowerHome> {
       final selisihHari = dueDate.difference(today).inDays;
 
       if (selisihHari <= 0) {
-        adaMerah = true; // hari-H atau sudah telat
+        adaMerah = true;
       } else if (selisihHari <= 3) {
-        adaKuning = true; // akan jatuh tempo dalam 3 hari
+        adaKuning = true;
       }
     }
 
@@ -113,8 +113,6 @@ class _BorrowerHomeState extends State<BorrowerHome> {
         icon: const Icon(Icons.add),
         label: const Text('Ajukan Pinjaman'),
         onPressed: () async {
-          // Tunggu sampai user balik dari halaman form,
-          // lalu muat ulang daftar agar pengajuan baru langsung tampil
           await Navigator.push(
             context,
             MaterialPageRoute(builder: (_) => const CreateLoanPage()),
@@ -170,7 +168,7 @@ class _BorrowerHomeState extends State<BorrowerHome> {
                         builder: (_) => LoanDetailPage(loan: loan),
                       ),
                     );
-                    _refresh(); // status bisa berubah setelah bayar
+                    _refresh();
                   },
                 ),
               );
